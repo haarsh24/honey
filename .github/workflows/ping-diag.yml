@@ -34,8 +34,8 @@ jobs:
       - name: Template names on the WhatsApp account
         continue-on-error: true
         run: |
-          out=$(curl -s -H "Authorization: Bearer ${WHATSAPP_TOKEN}" "https://graph.facebook.com/v25.0/${WABA_ID}/message_templates?fields=name,status,category,language&limit=20")
-          echo "::notice title=templates::$(echo "$out" | head -c 600)"
+          out=$(curl -s -H "Authorization: Bearer ${WHATSAPP_TOKEN}" "https://graph.facebook.com/v25.0/${WABA_ID}/message_templates?fields=name,status,category,language&limit=100")
+          echo "::notice title=templates::$(echo "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).data.filter(t=>!/^jaspers|^hello_world/.test(t.name)).map(t=>t.name+"/"+t.language+"/"+t.status).join(", ")||"(only sample templates)")}catch{console.log(d.slice(0,300))}})')"
       - name: Send one template ping
         if: ${{ inputs.send_template != 'no' }}
         continue-on-error: true
