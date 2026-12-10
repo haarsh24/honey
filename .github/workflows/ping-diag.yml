@@ -1,0 +1,46 @@
+name: Ping diagnosis
+
+# Manual. Reads non-secret Honey state from D1 and sends ONE template ping to the owner to see the real WhatsApp result.
+on:
+  workflow_dispatch:
+    inputs:
+      send_template:
+        description: 'Send one template ping to the owner (yes/no)'
+        required: false
+        default: 'yes'
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: APP_SECRET
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CLOUDFARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFARE_ACCOUNT_ID }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID || secrets.CLOUDFLARE_DB_ID || secrets.CLOUDFARE_DB_ID || vars.D1_DATABASE_ID }}
+      WHATSAPP_TOKEN: ${{ secrets.WHATSAPP_TOKEN }}
+      PHONE_NUMBER_ID: ${{ secrets.PHONE_NUMBER_ID || vars.PHONE_NUMBER_ID || vars.WHATSAPP_PHONE_NUMBER_ID || secrets.WHATSAPP_PHONE_NUMBER_ID }}
+      OWNER_NUMBER: ${{ secrets.OWNER_NUMBER || vars.OWNER_NUMBER }}
+      WABA_ID: ${{ vars.WHATSAPP_BUSINESS_ACCOUNT_ID || vars.WHATSAPP_BUISNESS_ACCOUNT_ID || secrets.WHATSAPP_BUSINESS_ACCOUNT_ID || secrets.WHATSAPP_BUISNESS_ACCOUNT_ID }}
+    steps:
+      - name: Honey state (non-secret keys only)
+        continue-on-error: true
+        run: |
+          q="SELECT key, substr(value,1,40) AS v FROM state WHERE key IN ('last_inbound_at','last_briefing_date','briefing_enabled','last_digest_date','last_habit_nudge','last_journal_prompt_date','last_drill_date','cal_reminders','journal_enabled','last_money_checkin','last_weekly_date')"
+          out=$(curl -s -X POST -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H "Content-Type: application/json" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/d1/database/${D1_DATABASE_ID}/query" \
+            --data "$(node -e 'console.log(JSON.stringify({sql:process.argv[1]}))' "$q")")
+          echo "::notice title=D1 state::$(echo "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const r=(j.result?.[0]?.results)||[];console.log(r.map(x=>x.key+"="+x.v).join(" | ")||JSON.stringify(j.errors||j).slice(0,300))}catch(e){console.log("parse error")}})')"
+      - name: Template names on the WhatsApp account
+        continue-on-error: true
+        run: |
+          out=$(curl -s -H "Authorization: Bearer ${WHATSAPP_TOKEN}" "https://graph.facebook.com/v25.0/${WABA_ID}/message_templates?fields=name,status,category,language&limit=20")
+          echo "::notice title=templates::$(echo "$out" | head -c 600)"
+      - name: Send one template ping
+        if: ${{ inputs.send_template != 'no' }}
+        continue-on-error: true
+        run: |
+          out=$(curl -s -X POST -H "Authorization: Bearer ${WHATSAPP_TOKEN}" -H "Content-Type: application/json" \
+            "https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages" \
+            --data "{\"messaging_product\":\"whatsapp\",\"to\":\"${OWNER_NUMBER}\",\"type\":\"template\",\"template\":{\"name\":\"reminder\",\"language\":{\"code\":\"en\"},\"components\":[{\"type\":\"body\",\"parameters\":[{\"type\":\"text\",\"text\":\"Honey check: reply with any word to wake me up.\"}]}]}}")
+          echo "::notice title=template send::$(echo "$out" | sed -E 's/"wa_id":"[0-9]+"/"wa_id":"***"/; s/"input":"[0-9]+"/"input":"***"/' | head -c 500)"
