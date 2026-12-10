@@ -8,6 +8,10 @@ on:
         description: 'Send one template ping to the owner (yes/no)'
         required: false
         default: 'yes'
+      create_template:
+        description: 'Create the reminder template (yes/no)'
+        required: false
+        default: 'no'
 
 jobs:
   diag:
@@ -44,3 +48,11 @@ jobs:
             "https://graph.facebook.com/v25.0/${PHONE_NUMBER_ID}/messages" \
             --data "{\"messaging_product\":\"whatsapp\",\"to\":\"${OWNER_NUMBER}\",\"type\":\"template\",\"template\":{\"name\":\"reminder\",\"language\":{\"code\":\"en\"},\"components\":[{\"type\":\"body\",\"parameters\":[{\"type\":\"text\",\"text\":\"Honey check: reply with any word to wake me up.\"}]}]}}")
           echo "::notice title=template send::$(echo "$out" | sed -E 's/"wa_id":"[0-9]+"/"wa_id":"***"/; s/"input":"[0-9]+"/"input":"***"/' | head -c 500)"
+      - name: Create the reminder template (only when asked)
+        if: ${{ inputs.create_template == 'yes' }}
+        continue-on-error: true
+        run: |
+          out=$(curl -s -X POST -H "Authorization: Bearer ${WHATSAPP_TOKEN}" -H "Content-Type: application/json" \
+            "https://graph.facebook.com/v25.0/${WABA_ID}/message_templates" \
+            --data '{"name":"reminder","language":"en","category":"UTILITY","components":[{"type":"BODY","text":"Honey here: {{1}} Tap below or reply to keep chatting.","example":{"body_text":[["Your top 3 for today are ready."]]}},{"type":"BUTTONS","buttons":[{"type":"QUICK_REPLY","text":"Hi Honey"}]}]}')
+          echo "::notice title=template create::$(echo "$out" | head -c 500)"
