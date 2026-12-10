@@ -1,7 +1,7 @@
 import { trackCommand, budgetCommand, statementCommand } from './money.js';
 import { runAssistant } from './assistant.js';
 import { getState, markSeen, setState } from './db.js';
-import { sendText, showTyping } from './whatsapp.js';
+import { sendButtons, sendText, showTyping } from './whatsapp.js';
 import { fastReply } from './fastpath.js';
 import { normalizePhone } from './util.js';
 import { formatIST } from './time.js';
@@ -10,6 +10,7 @@ import { quizContext, quizNow } from './learning.js';
 import { sendVoiceReply } from './voice.js';
 import { reelCommand } from './reels.js';
 import { calorieCommand, calorieImage, calorieImplicit } from './calories.js';
+import { recordReplyHour, rhythmIncoming } from './rhythm.js';
 
 const MEDIA_TYPES = ['audio', 'image', 'document'];
 
@@ -42,6 +43,8 @@ const HELP_TEXT = `Honey here, your personal sidekick with zero salary demands ð
 - Oops buttons: "undo" removes what I just added, "snooze 10" pushes a reminder that just rang
 - Weather: "weather" or "will it rain in Ranchi?"
 - Voice replies: send me a voice note and I'll answer in a voice note too (English replies)
+
+Daily rhythm (2 pings a day max): /top a; b; c sets today's 3, "done 1 3" or "done gym" marks things, /focus 45 starts a focus timer, /sleep 22:45 turns on an optional wind-down ping, /rhythm shows times or turns it off.
 
 Commands: /help, /reset (forget this chat's context), /quiz, /calorie (log or review meals, /calorie on|off for the prompts), /briefing on|off (morning summary and Sunday review), /journal on|off (nightly prompt), /voicereply on|off, /track, /budget, /statement, /money on|off (weekly money check-in).
 Please don't send passwords, card numbers or ID numbers.`;
@@ -116,6 +119,11 @@ export async function handleIncoming(env, msg, nowMs = Date.now()) {
   // Opens the 24-hour free-reply window, so remember when it started. Show "typing..." while we think.
   const typing = showTyping(env, msg.id);
   await setState(env, 'last_inbound_at', nowMs);
+  try {
+    await recordReplyHour(env, nowMs);
+  } catch {
+    /* timing stats are optional */
+  }
 
   let text;
   let prefix = '';
@@ -156,6 +164,27 @@ export async function handleIncoming(env, msg, nowMs = Date.now()) {
     await deliverMissedReminders(env, owner);
   } catch (error) {
     console.error('Could not deliver missed reminders:', error.message);
+  }
+
+  if (msg.type === 'text') {
+    try {
+      const r = await rhythmIncoming(env, text, nowMs);
+      if (r) {
+        await typing;
+        if (r.buttons) {
+          try {
+            await sendButtons(env, owner, r.text, r.buttons);
+          } catch {
+            await sendText(env, owner, r.text);
+          }
+        } else {
+          await sendText(env, owner, r.text);
+        }
+        return { replied: true, rhythm: true };
+      }
+    } catch (error) {
+      console.error('Rhythm handling failed:', error.message);
+    }
   }
 
   const command = msg.type === 'text' ? text.toLowerCase() : '';

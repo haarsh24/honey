@@ -63,7 +63,7 @@ test('weekly review only when there was activity', async () => {
 
 test('cron schedule triggers briefing at 02:30 UTC and tolerates seconds', async () => {
   const sent = mockWorld();
-  const env = makeEnv();
+  const env = makeEnv({ LEGACY_PINGS: 'on' });
   const tasks = [];
   const ctx = { waitUntil: (p) => tasks.push(p) };
   const utc = Date.UTC(2026, 9, 15, 2, 30);

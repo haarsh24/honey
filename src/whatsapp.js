@@ -53,6 +53,20 @@ export async function sendTemplate(env, to, name, language, bodyText) {
   });
 }
 
+/** Up to 3 tap-to-reply buttons. Only works inside the 24-hour window. Each button is {id, title}. */
+export async function sendButtons(env, to, body, buttons) {
+  return callGraph(env, {
+    messaging_product: 'whatsapp',
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: String(body).slice(0, 1000) },
+      action: { buttons: buttons.slice(0, 3).map((b) => ({ type: 'reply', reply: { id: b.id, title: b.title.slice(0, 20) } })) },
+    },
+  });
+}
+
 /** Uploads audio to WhatsApp and sends it as an audio message (works inside the 24-hour window). */
 export async function sendAudio(env, to, bytes, mime = 'audio/mpeg') {
   const version = env.GRAPH_VERSION || 'v25.0';

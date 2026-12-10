@@ -75,19 +75,18 @@ Notes, journal entries, ideas and contact facts are all searchable **by meaning*
 | **Drafting** | `draft an email asking my manager for leave on Friday` |
 
 ### ⏰ Things Honey does on its own
+Honey sends **two messages a day at most**, nothing else unless you ask.
+
 | When (IST) | What |
 |---|---|
-| **8:00 AM** | Morning briefing: joke of the day, weather, today's reminders, open tasks, yesterday's spend, live habit streaks, countdowns |
-| **8:30 AM** | News digest (if you set topics) |
-| **1:00 PM** | Daily quiz question (if you started a topic) |
-| **Market hours, every 15 min** | Stock price alerts |
-| **8:30 PM** | Habit nudge (only habits you did recently but not yet today) |
-| **9:30 PM** | Journal prompt |
-| **10:00 PM** | Mutual fund alerts |
-| **Sunday 7:30 PM** | Weekly money check-in: spending review for the week plus a request for your statement |
-| **Sunday 8:00 PM** | Weekly review: spending, finished tasks, journal count, quiz score, one suggestion |
+| **Morning (~8:00)** | Weather, your **top 3 for today** (from `/top a; b; c`, or your oldest open tasks), today's reminders, and a one-word sleep log (reply `good`, `ok` or `bad`) |
+| **Evening (~8:30)** | One check-in with tap buttons: **All done / Some done / Not today**, then one mood tap. Habits show up here: still open today, or **shrunk to a 2-minute version** after two misses (one miss stays quiet) |
+| **Sunday evening** | Weekly review instead of the check-in: top-3 rate, mood, focus minutes, habits, sleep vs mood, spend, and **one thing to change** |
+| **When you ask** | `/focus 45` pings when the block ends. Price alerts and reminders you set yourself still arrive |
 
-Proactive messages go out for free only inside WhatsApp's 24-hour reply window (see [Reminder template](#-reminder-template-only-needed-after-24-hours-of-silence)).
+Both times **follow when you usually write** (they learn from your messages). If you go quiet Honey backs off: no evening ping after 3 quiet days, no morning ping after 10. `/rhythm` shows the times and the last delivery result; `/rhythm off` mutes both. News, quiz, journal, meal prompts and the money check-in are now on demand only (`/briefing`, `/quiz`, `/journal`, `/calorie`, `/statement`). Set `LEGACY_PINGS = "on"` in `wrangler.toml` to bring the old scheduled pings back.
+
+Free-text pings only work inside WhatsApp's 24-hour window; otherwise Honey sends the `reminder` template (see below), and tapping its **Hi Honey** button delivers the full message.
 
 ### 😎 Personality
 Honey is the funny friend who happens to be great at admin: dry wit, light roasting ("your gym membership card is basically a bookmark"), Indian everyday humour, Hinglish in → Hinglish out. It switches the jokes off when you mention stress, health, money trouble or bad news, and keeps drafts for other people professional.
@@ -153,10 +152,10 @@ Push to `main`, or run **Actions → Deploy to Cloudflare → Run workflow**. Th
 - Webhook callback URL: `https://wa-assistant.<your-subdomain>.workers.dev/webhook`, verify token = your `VERIFY_TOKEN`.
 - Send `/help` to the test number from your phone.
 
-### 📨 Reminder template (only needed after 24 hours of silence)
-WhatsApp allows free-text replies only within 24 hours of your last message. Beyond that, reminders and briefings need a pre-approved template. In **WhatsApp Manager → Message templates → Create**: category **Utility**, name `reminder`, language English, body `Reminder: {{1}}`.
+### 📨 Reminder template (needed after 24 hours of silence)
+WhatsApp allows free-text replies only within 24 hours of your last message. Beyond that, Honey's morning and evening pings go out as an approved template. Create it once with **Actions → Ping diagnosis → Run workflow** (set *create_template* to `yes`), or by hand in **WhatsApp Manager → Message templates**: category **Utility**, name `reminder`, language English, body `Honey here: {{1}} Tap below or reply to keep chatting.`, one quick-reply button `Hi Honey`.
 
-Without it nothing breaks: missed reminders are delivered the next time you message the bot. Tip: send Honey one message a day and everything stays free.
+The same workflow shows the real WhatsApp result of a test ping and the state of each job, so you can see why a ping did not arrive. Template messages are billed per message by Meta (a few paise to rupees), so about one a day on quiet days.
 
 ---
 

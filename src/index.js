@@ -1,8 +1,10 @@
 import { buildDigest } from './digest.js';
+import { getState } from './db.js';
 import { runMoneyCheckin } from './money.js';
 import { runBriefing, runJournalPrompt, runWeekly } from './briefing.js';
 import { runDrill } from './learning.js';
 import { runCalorieSchedule } from './calories.js';
+import { runEvening, runFocusCheck, runMorning, runWindDown } from './rhythm.js';
 import { runDigest, runHabitNudge, runWatchCheck } from './jobs.js';
 import { handleIncoming } from './handler.js';
 import { cleanup, runDueReminders } from './reminders.js';
@@ -16,6 +18,12 @@ export function extractMessages(payload) {
   for (const entry of payload?.entry ?? []) {
     for (const change of entry?.changes ?? []) {
       for (const m of change?.value?.messages ?? []) {
+        // Tapped a reply button (from our messages or the template's quick-reply): treat the tap as text.
+        const tap = m.interactive?.button_reply?.id ?? m.interactive?.list_reply?.id ?? m.button?.text;
+        if (tap) {
+          messages.push({ id: m.id, from: m.from, type: 'text', text: tap });
+          continue;
+        }
         const file = m.audio ?? m.image ?? m.document;
         messages.push({
           id: m.id,
@@ -95,6 +103,11 @@ export default {
       } catch (error) {
         out.tts = { ok: false, error: error.message.slice(0, 200) };
       }
+      try {
+        out.last_ping = JSON.parse((await getState(env, 'last_ping')) || 'null');
+      } catch {
+        out.last_ping = null;
+      }
       // Which news sources answer from Cloudflare's network?
       out.news = {};
       const srcs = {
@@ -146,20 +159,31 @@ export default {
           const d = new Date(now);
           const hour = d.getUTCHours();
           const minute = d.getUTCMinutes();
-          const [bh, bm] = (env.BRIEFING_TIME_UTC || '02:30').split(':').map(Number); // 08:00 IST
-          if (hour === bh && minute === bm) await runBriefing(env, now);
           const at = (value, fallback) => (value || fallback).split(':').map(Number);
-          const [jh, jm] = at(env.JOURNAL_TIME_UTC, '16:00'); // 21:30 IST
-          const [qh, qm] = at(env.QUIZ_TIME_UTC, '07:30'); // 13:00 IST
-          if (hour === jh && minute === jm) await runJournalPrompt(env, now);
-          if (hour === qh && minute === qm) await runDrill(env, now);
-          if (d.getUTCDay() === 0 && hour === 14 && minute === 30) await runWeekly(env, now); // Sunday 20:00 IST
-          const [hh, hm] = at(env.HABIT_TIME_UTC, '15:00'); // 20:30 IST
-          const [nh, nm] = at(env.NEWS_TIME_UTC, '03:00'); // 08:30 IST
-          const [mh, mm] = at(env.MONEY_TIME_UTC, '14:00'); // 19:30 IST
-          if (d.getUTCDay() === Number(env.MONEY_DAY ?? 0) && hour === mh && minute === mm) await runMoneyCheckin(env, now); // Sunday
-          if (hour === hh && minute === hm) await runHabitNudge(env, now);
-          if (hour === nh && minute === nm) await runDigest(env, now);
+          // Daily rhythm: two pings a day at most (each runs its own try so one failure never blocks the rest).
+          for (const job of [runMorning, runEvening, runFocusCheck, runWindDown]) {
+            try {
+              await job(env, now);
+            } catch (error) {
+              console.error(`${job.name} failed:`, error.message);
+            }
+          }
+          // The old chatty pings are off unless LEGACY_PINGS=on.
+          if (env.LEGACY_PINGS === 'on') {
+            const [bh, bm] = at(env.BRIEFING_TIME_UTC, '02:30');
+            if (hour === bh && minute === bm) await runBriefing(env, now);
+            const [jh, jm] = at(env.JOURNAL_TIME_UTC, '16:00');
+            const [qh, qm] = at(env.QUIZ_TIME_UTC, '07:30');
+            if (hour === jh && minute === jm) await runJournalPrompt(env, now);
+            if (hour === qh && minute === qm) await runDrill(env, now);
+            if (d.getUTCDay() === 0 && hour === 14 && minute === 30) await runWeekly(env, now);
+            const [hh, hm] = at(env.HABIT_TIME_UTC, '15:00');
+            const [nh, nm] = at(env.NEWS_TIME_UTC, '03:00');
+            const [mh, mm] = at(env.MONEY_TIME_UTC, '14:00');
+            if (d.getUTCDay() === Number(env.MONEY_DAY ?? 0) && hour === mh && minute === mm) await runMoneyCheckin(env, now);
+            if (hour === hh && minute === hm) await runHabitNudge(env, now);
+            if (hour === nh && minute === nm) await runDigest(env, now);
+          }
           // Indian market hours 09:15-15:30 IST = 03:45-10:00 UTC, Monday to Friday, every 15 minutes.
           const weekday = d.getUTCDay() >= 1 && d.getUTCDay() <= 5;
           const minutesOfDay = hour * 60 + minute;
@@ -167,10 +191,12 @@ export default {
           if (hour === 16 && minute === 30) await runWatchCheck(env, now, 'mf'); // 22:00 IST, after NAVs are published
           if (hour === 21 && minute === 5) await cleanup(env, now); // 02:35 IST
           // Meal prompts (12:00, 14:00, 16:40, 21:30 IST) and the Sunday calorie summary. Its own try so a failure never blocks other jobs.
-          try {
-            await runCalorieSchedule(env, now);
-          } catch (error) {
-            console.error('Calorie schedule failed:', error.message);
+          if (env.LEGACY_PINGS === 'on') {
+            try {
+              await runCalorieSchedule(env, now);
+            } catch (error) {
+              console.error('Calorie schedule failed:', error.message);
+            }
           }
         } catch (error) {
           console.error('Cron failed:', error.message);
