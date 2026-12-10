@@ -4,7 +4,7 @@ import { runMoneyCheckin } from './money.js';
 import { runBriefing, runJournalPrompt, runWeekly } from './briefing.js';
 import { runDrill } from './learning.js';
 import { runCalorieSchedule } from './calories.js';
-import { runEvening, runFocusCheck, runMorning, runWindDown } from './rhythm.js';
+import { runEvening, runFocusCheck, runMorning } from './rhythm.js';
 import { runDigest, runHabitNudge, runWatchCheck } from './jobs.js';
 import { handleIncoming } from './handler.js';
 import { cleanup, runDueReminders } from './reminders.js';
@@ -161,7 +161,7 @@ export default {
           const minute = d.getUTCMinutes();
           const at = (value, fallback) => (value || fallback).split(':').map(Number);
           // Daily rhythm: two pings a day at most (each runs its own try so one failure never blocks the rest).
-          for (const job of [runMorning, runEvening, runFocusCheck, runWindDown]) {
+          for (const job of [runMorning, runEvening, runFocusCheck]) {
             try {
               await job(env, now);
             } catch (error) {

@@ -7,6 +7,7 @@ import { HABIT_TOOLS } from './habits.js';
 import { TOOLS } from './tools.js';
 import { formatIST, istParts, startOfISTDay } from './time.js';
 import { normalizePhone } from './util.js';
+import { bedTarget, caffeineCutoff, fmt, hhmm, lateNorm, makePlan, parseClock, recentBedStrings, sleepWeekLines, stepPlan, windDownMinute } from './sleep.js';
 
 const ownerNumber = (env) => normalizePhone(env.OWNER_NUMBER, env.DEFAULT_COUNTRY_CODE ?? '91');
 const DAY = 24 * 60 * 60 * 1000;
@@ -41,11 +42,13 @@ async function json(env, key, fallback) {
   }
 }
 
+export const getPlan = (env) => json(env, 'sleep_plan', null);
+
 // ---------- daily log ----------
 
 export async function getLog(env, day) {
   const row = await env.DB.prepare('SELECT * FROM daily_log WHERE day = ?').bind(day).first();
-  if (!row) return { day, top3: [], done_n: 0, total_n: 0, mood: null, focus_min: 0, sleep: null };
+  if (!row) return { day, top3: [], done_n: 0, total_n: 0, mood: null, focus_min: 0, sleep: null, bed: null, woke: null };
   let top3 = [];
   try {
     top3 = JSON.parse(row.top3);
@@ -58,11 +61,11 @@ export async function getLog(env, day) {
 async function saveLog(env, log) {
   const done = log.top3.filter((i) => i.done).length;
   await env.DB.prepare(
-    `INSERT INTO daily_log (day, top3, done_n, total_n, mood, focus_min, sleep) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO daily_log (day, top3, done_n, total_n, mood, focus_min, sleep, bed, woke) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(day) DO UPDATE SET top3 = excluded.top3, done_n = excluded.done_n, total_n = excluded.total_n,
-       mood = excluded.mood, focus_min = excluded.focus_min, sleep = excluded.sleep`,
+       mood = excluded.mood, focus_min = excluded.focus_min, sleep = excluded.sleep, bed = excluded.bed, woke = excluded.woke`,
   )
-    .bind(log.day, JSON.stringify(log.top3), done, log.top3.length, log.mood ?? null, log.focus_min ?? 0, log.sleep ?? null)
+    .bind(log.day, JSON.stringify(log.top3), done, log.top3.length, log.mood ?? null, log.focus_min ?? 0, log.sleep ?? null, log.bed ?? null, log.woke ?? null)
     .run();
 }
 
@@ -151,7 +154,7 @@ async function sendRhythm(env, now, kind, { text, compact, buttons }) {
 
 // ---------- morning ----------
 
-export async function buildMorning(env, now) {
+export async function buildMorning(env, now, plan = null, step = null) {
   const day = todayOf(now);
   const log = await ensureTop3(env, day);
   let weather = '';
@@ -167,31 +170,45 @@ export async function buildMorning(env, now) {
       .all()
   ).results;
   const lines = [`Morning ☀️${weather ? ` ${weather}` : ''}`];
+  if (plan) {
+    lines.push(`Up now (target ${fmt(plan.wake)}). Get outside in the next 30 min for ~20 min of daylight, even if it's cloudy.`);
+    if (step?.moved) lines.push(`Wake target moved 15 min earlier today. Goal: ${fmt(plan.goal)}.`);
+    if (step?.held) lines.push(`Holding the wake target until your bedtime catches up (you've been in bed ~${fmt(step.avgBed)}).`);
+    lines.push(`Last coffee by ${fmt(caffeineCutoff(plan))}. Reply "up" once you're out of bed, and "slept 1:30" with last night's bedtime.`);
+  }
   if (log.top3.length) {
     lines.push('Your top 3 today:', ...topLines(log.top3));
   } else {
     lines.push('No top 3 yet. Reply: /top write post; gym; call mom');
   }
   if (reminders.length) lines.push(`⏰ ${reminders.map((r) => `${formatIST(r.due_at).slice(11)} ${r.text}`).join(' · ')}`);
-  lines.push('How did you sleep? Reply good, ok or bad.');
-  const compact = log.top3.length
-    ? `Morning! Today's top 3: ${log.top3.map((i, n) => `${n + 1}) ${i.t}`).join(' ')}. Tap below to chat.`
-    : 'Morning! Set your top 3 for today. Tap below to chat.';
+  if (!plan) lines.push('How did you sleep? Reply good, ok or bad.');
+  const top = log.top3.length ? ` Today's top 3: ${log.top3.map((i, n) => `${n + 1}) ${i.t}`).join(' ')}.` : '';
+  const compact = `Morning! ${plan ? `Wake target ${fmt(plan.wake)}: get up and step into daylight for 20 min.` : ''}${top || (plan ? '' : ' Set your top 3 for today.')} Tap below to chat.`;
   return { text: lines.join('\n'), compact };
 }
 
 export async function runMorning(env, now, { force = false } = {}) {
+  let plan = await getPlan(env);
   if (!force) {
     if (!(await rhythmEnabled(env))) return { skipped: 'off' };
     if ((await silentDays(env, now)) >= 10) return { skipped: 'quiet' };
     const hist = await json(env, 'reply_hist', null);
-    if (!(await due(env, 'morning', now, usualMinute(hist, 6, 10, 8 * 60)))) return { skipped: 'not-due' };
+    if (!(await due(env, 'morning', now, plan ? plan.wake : usualMinute(hist, 6, 10, 8 * 60)))) return { skipped: 'not-due' };
+  }
+  let step = null;
+  if (plan) {
+    const day = todayOf(now);
+    const rows = (await env.DB.prepare('SELECT day, bed FROM daily_log WHERE bed IS NOT NULL AND day < ? ORDER BY day DESC LIMIT 3').bind(day).all()).results.reverse();
+    step = stepPlan(plan, day, recentBedStrings(rows));
+    plan = step.plan;
   }
   await noteTry(env, 'morning', now);
-  const msg = await buildMorning(env, now);
+  const msg = await buildMorning(env, now, plan, step);
   await sendRhythm(env, now, 'morning', msg);
+  if (plan) await setState(env, 'sleep_plan', JSON.stringify(plan));
   await markSent(env, 'morning', now);
-  await setState(env, 'await_sleep', todayOf(now));
+  await setState(env, 'await_sleep', plan ? '' : todayOf(now));
   return { sent: true };
 }
 
@@ -217,12 +234,15 @@ export async function buildEvening(env, now) {
   const day = todayOf(now);
   const log = await ensureTop3(env, day);
   const hints = await habitHints(env, day);
-  const lines = ['Evening check-in 🌙'];
+  const plan = await getPlan(env);
+  const lines = [plan ? `Wind-down 🌙 Bed target ${fmt(bedTarget(plan))}. Dim the lights, turn screen brightness down, nothing exciting. If you're still awake 20 min after getting in bed, get up, stay in dim light and do something dull until sleepy.` : 'Evening check-in 🌙'];
   if (log.top3.length) lines.push(...topLines(log.top3), 'Did you get them done?');
   else lines.push('How was today?');
   if (hints.open.length) lines.push(`Still open: ${hints.open.join(', ')} (reply "done ${hints.open[0]}")`);
   for (const name of hints.tiny.slice(0, 1)) lines.push(`${name} slipped. Do just the 2-minute version today, it counts (reply "done ${name}").`);
-  const compact = log.top3.length ? `Evening check-in: did you finish ${log.top3.map((i, n) => `${n + 1}) ${i.t}`).join(' ')}? Tap below.` : 'Evening check-in: how was your day? Tap below.';
+  const compact = plan
+    ? `Wind-down: bed target ${fmt(bedTarget(plan))}. Dim lights and screens now. Tap below for your check-in.`
+    : log.top3.length ? `Evening check-in: did you finish ${log.top3.map((i, n) => `${n + 1}) ${i.t}`).join(' ')}? Tap below.` : 'Evening check-in: how was your day? Tap below.';
   return { text: lines.join('\n'), compact, buttons: log.top3.length ? DONE_BUTTONS : MOOD_BUTTONS, log };
 }
 
@@ -231,7 +251,8 @@ export async function runEvening(env, now, { force = false } = {}) {
     if (!(await rhythmEnabled(env))) return { skipped: 'off' };
     if ((await silentDays(env, now)) >= 3) return { skipped: 'quiet' };
     const hist = await json(env, 'reply_hist', null);
-    if (!(await due(env, 'evening', now, usualMinute(hist, 19, 22, 20 * 60 + 30)))) return { skipped: 'not-due' };
+    const plan = await getPlan(env);
+    if (!(await due(env, 'evening', now, plan ? windDownMinute(plan) : usualMinute(hist, 19, 22, 20 * 60 + 30)))) return { skipped: 'not-due' };
     const today = await getLog(env, todayOf(now));
     if (today.top3.length && today.top3.every((i) => i.done) && today.mood) {
       await markSent(env, 'evening', now);
@@ -273,6 +294,9 @@ export async function buildWeekly(env, now) {
   const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
   if (goodSleep.length && badSleep.length) lines.push(`Sleep: mood ${avg(goodSleep).toFixed(1)} after good nights vs ${avg(badSleep).toFixed(1)} after bad ones`);
 
+  for (const l of sleepWeekLines(rows)) lines.push(l);
+  const plan = await getPlan(env);
+  if (plan) lines.push(`Wake target now ${fmt(plan.wake)} (goal ${fmt(plan.goal)}). Bed target ${fmt(bedTarget(plan))}.`);
   let habitLine = '';
   let weakHabit = null;
   try {
@@ -327,24 +351,10 @@ export async function runFocusCheck(env, now) {
   return { sent: true };
 }
 
-// ---------- wind-down (opt-in, off by default) ----------
-
-export async function runWindDown(env, now) {
-  const at = await getState(env, 'winddown');
-  if (!at || at === 'off') return { skipped: 'off' };
-  const [h, m] = at.split(':').map(Number);
-  if (minuteOfDay(now) !== h * 60 + m) return { skipped: 'not-due' };
-  if ((await silentDays(env, now)) >= 3) return { skipped: 'quiet' };
-  if ((await getState(env, 'last_winddown_date')) === todayOf(now)) return { skipped: 'already-sent' };
-  await setState(env, 'last_winddown_date', todayOf(now));
-  const text = 'Wind-down 🌙 Phone away, lights low. Sleep well!';
-  await sendProactive(env, ownerNumber(env), text, text, now);
-  return { sent: true };
-}
-
 // ---------- incoming messages ----------
 
 const reply = (text, buttons) => ({ text, buttons });
+const lateNormDiff = (a, b) => lateNorm(a) - lateNorm(b);
 
 async function markDone(env, day, nums) {
   const log = await ensureTop3(env, day);
@@ -374,6 +384,16 @@ export async function rhythmIncoming(env, text, now) {
   if (pending) {
     await setState(env, 'pending_full', '');
     if (/^hi honey\b/i.test(t) && now - pending.at < 36 * 60 * MIN) return reply(pending.text, pending.buttons ?? undefined);
+  }
+
+  // After 1 AM with a sleep plan: one short nudge per night, then the message is handled as usual.
+  const planNow = await getPlan(env);
+  if (planNow && !lower.startsWith('rh_')) {
+    const h = istParts(now).h;
+    if (h >= 1 && h < 5 && (await getState(env, 'late_nudge')) !== day) {
+      await setState(env, 'late_nudge', day);
+      return { text: `It's ${fmt(istParts(now).h * 60 + istParts(now).mi)}. Whatever this is can wait 🌙 If you're awake in bed, get up, keep the light dim and do something dull until you're sleepy.`, passthrough: true };
+    }
   }
 
   if (lower === 'rh_all') {
@@ -463,13 +483,64 @@ export async function rhythmIncoming(env, text, now) {
   const sleepCmd = /^\/sleep\b\s*(.*)$/.exec(lower);
   if (sleepCmd) {
     const arg = sleepCmd[1].trim();
-    const time = /^(\d{1,2}):(\d{2})$/.exec(arg);
-    if (time && Number(time[1]) < 24 && Number(time[2]) < 60) {
-      await setState(env, 'winddown', `${String(time[1]).padStart(2, '0')}:${time[2]}`);
-      return reply(`Wind-down ping set for ${time[1].padStart(2, '0')}:${time[2]} IST every day. /sleep off to stop it.`);
+    const plan = await getPlan(env);
+    const usage = 'Set it up with: /sleep plan <usual wake time> <goal wake time>, for example /sleep plan 9:30 7:00. I start at your real wake time and move it 15 min earlier every 3 days.';
+    if (arg === 'off') {
+      await setState(env, 'sleep_plan', '');
+      return reply('Sleep plan cleared. Back to the normal morning and evening pings.');
     }
-    await setState(env, 'winddown', 'off');
-    return reply('Wind-down ping is off. (/sleep 22:45 turns it on.) I still log your sleep word each morning.');
+    const make = /^plan\s+(\S+)\s+(\S+)$/.exec(arg);
+    if (make) {
+      const usual = parseClock(make[1]);
+      const goal = parseClock(make[2]);
+      if (usual === null || goal === null) return reply(usage);
+      const p = makePlan(usual, goal, day);
+      await setState(env, 'sleep_plan', JSON.stringify(p));
+      return reply(
+        `Sleep plan on ✅\nWake target ${fmt(p.wake)}${p.goal < p.wake ? ` → ${fmt(p.goal)} (15 min earlier every 3 days)` : ''}.\nBed target ${fmt(bedTarget(p))}.\n` +
+          `Morning ping at ${fmt(p.wake)} with a daylight cue, wind-down ping at ${fmt(windDownMinute(p))}. Keep the wake time even on weekends, that matters most. Reply "up" when you're up and "slept 1:30" for last night's bedtime.`,
+      );
+    }
+    const need = /^need\s+(\d+(?:\.\d)?)$/.exec(arg);
+    if (need && plan) {
+      const h = Number(need[1]);
+      if (h < 6 || h > 10) return reply('Sleep need should be between 6 and 10 hours.');
+      plan.need = h;
+      await setState(env, 'sleep_plan', JSON.stringify(plan));
+      return reply(`Sleep need set to ${h} h. Bed target is now ${fmt(bedTarget(plan))}.`);
+    }
+    if (!plan) return reply(usage);
+    return reply(`Sleep plan: wake ${fmt(plan.wake)} (goal ${fmt(plan.goal)}), bed ${fmt(bedTarget(plan))}, wind-down ${fmt(windDownMinute(plan))}, last coffee ${fmt(caffeineCutoff(plan))}. /sleep off clears it.`);
+  }
+
+  // Logging for the plan: "up" or "up 9:20", "slept 1:30" / "bed 1:30".
+  const plan2 = await getPlan(env);
+  if (plan2) {
+    const up = /^up(?:\s+(.+))?$/.exec(lower);
+    if (up) {
+      const given = up[1] ? parseClock(up[1]) : null;
+      if (!up[1] || given !== null) {
+        const p = istParts(now);
+        const woke = given ?? p.h * 60 + p.mi;
+        const log = await getLog(env, day);
+        log.woke = hhmm(woke);
+        await saveLog(env, log);
+        const diff = woke - plan2.wake;
+        const note = Math.abs(diff) <= 10 ? 'right on target' : diff > 0 ? `${diff} min after target` : `${-diff} min before target`;
+        return reply(`Up at ${fmt(woke)} (${note}). Now step outside for ~20 min of daylight ☀️`);
+      }
+    }
+    const slept = /^(?:slept|bed|bedtime|in bed)(?:\s+at)?\s+(.+)$/.exec(lower);
+    if (slept) {
+      const bed = parseClock(slept[1]);
+      if (bed !== null) {
+        const log = await getLog(env, day);
+        log.bed = hhmm(bed);
+        await saveLog(env, log);
+        const diff = lateNormDiff(bed, bedTarget(plan2));
+        return reply(`Bedtime ${fmt(bed)} logged (${Math.abs(diff) <= 15 ? 'on target' : diff > 0 ? `${diff} min later than target` : `${-diff} min earlier than target`}).`);
+      }
+    }
   }
 
   if (/^\/rhythm\b/.test(lower)) {

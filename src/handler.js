@@ -44,7 +44,7 @@ const HELP_TEXT = `Honey here, your personal sidekick with zero salary demands ð
 - Weather: "weather" or "will it rain in Ranchi?"
 - Voice replies: send me a voice note and I'll answer in a voice note too (English replies)
 
-Daily rhythm (2 pings a day max): /top a; b; c sets today's 3, "done 1 3" or "done gym" marks things, /focus 45 starts a focus timer, /sleep 22:45 turns on an optional wind-down ping, /rhythm shows times or turns it off.
+Daily rhythm (2 pings a day max): /top a; b; c sets today's 3, "done 1 3" or "done gym" marks things, /focus 45 starts a focus timer, /sleep plan 9:30 7:00 starts the Sleep Reset (fixed wake time, daylight cue, gradual shift earlier), then "up" and "slept 1:30" log your nights, /rhythm shows times or turns it off.
 
 Commands: /help, /reset (forget this chat's context), /quiz, /calorie (log or review meals, /calorie on|off for the prompts), /briefing on|off (morning summary and Sunday review), /journal on|off (nightly prompt), /voicereply on|off, /track, /budget, /statement, /money on|off (weekly money check-in).
 Please don't send passwords, card numbers or ID numbers.`;
@@ -169,7 +169,9 @@ export async function handleIncoming(env, msg, nowMs = Date.now()) {
   if (msg.type === 'text') {
     try {
       const r = await rhythmIncoming(env, text, nowMs);
-      if (r) {
+      if (r?.passthrough) {
+        await sendText(env, owner, r.text); // a nudge, then the message is handled normally
+      } else if (r) {
         await typing;
         if (r.buttons) {
           try {
